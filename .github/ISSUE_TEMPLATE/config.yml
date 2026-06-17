@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 Discussions
+    url: https://github.com/[USERNAME]/japapay/discussions
+    about: Ask questions and share ideas
+  - name: 📖 Documentation
+    url: https://github.com/[USERNAME]/japapay/blob/main/README.md
+    about: Read the documentation
+  - name: 🌊 Drips Wave Program
+    url: https://drips.network
+    about: Learn about the Drips Wave rewards program
