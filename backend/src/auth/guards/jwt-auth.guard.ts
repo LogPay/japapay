@@ -1,3 +1,6 @@
+/**
+ * @fileoverview JwtAuthGuard activates passport JWT token checking on endpoint requests.
+ */
 import { Injectable } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 
