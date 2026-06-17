@@ -63,6 +63,77 @@ The platform features a fully-functional blockchain layer operating on the **Ste
 
 ---
 
+## ⚡ Stellar Channel Accounts: Concurrent Escrow Release Architecture
+
+### The Problem: `tx_bad_seq` Under Concurrent Load
+
+Every Stellar transaction must include a monotonically increasing **sequence number** tied to the source account. When a single platform escrow account is used as the source for all transactions, submitting multiple escrow releases simultaneously causes a critical failure:
+
+```
+Concurrent call A: loads sequence N → builds TX(N+1)
+Concurrent call B: loads sequence N → builds TX(N+1)
+                                        ↓
+               Stellar Horizon rejects one: tx_bad_seq
+```
+
+This is a real-world scalability blocker for any freelance platform processing concurrent project completions.
+
+### The Solution: Channel Account Pool
+
+AfriPay implements the **Stellar Channel Accounts pattern** — a production-grade technique used by exchanges and payment processors on the Stellar network.
+
+A pool of **3 independent channel accounts** is maintained. Each channel account holds its own sequence number and acts as the **transaction-level source** (fee payer + sequence manager). The **platform escrow account** is specified as the **operation-level source** (XLM asset holder and sender). Both accounts co-sign each transaction.
+
+```
+                    ┌─────────────────────────────┐
+  Escrow Release 1  │ TX Source:   CHANNEL-1       │ ← unique sequence N1
+  ─────────────────>│ Op Source:   ESCROW_WALLET   │ ← provides XLM
+                    │ Signers:     CH-1 + ESCROW   │
+                    └─────────────────────────────┘
+  Escrow Release 2  ┌─────────────────────────────┐
+  ─────────────────>│ TX Source:   CHANNEL-2       │ ← unique sequence N2
+                    │ Op Source:   ESCROW_WALLET   │ ← provides XLM
+                    │ Signers:     CH-2 + ESCROW   │
+                    └─────────────────────────────┘
+  Escrow Release 3  ┌─────────────────────────────┐
+  ─────────────────>│ TX Source:   CHANNEL-3       │ ← unique sequence N3
+                    │ Op Source:   ESCROW_WALLET   │ ← provides XLM
+                    │ Signers:     CH-3 + ESCROW   │
+                    └─────────────────────────────┘
+                                   ↓
+                    All 3 submit in parallel — ZERO conflicts
+```
+
+### Channel Pool Initialization
+
+On server startup (`StellarService.onModuleInit`), the platform:
+1. Reads up to 3 channel secret keys from environment variables (`STELLAR_CHANNEL_SECRET_KEY_1/2/3`).
+2. Any missing channels are **auto-generated** (`StellarSdk.Keypair.random()`) and funded via **Stellar Testnet Friendbot** (10,000 XLM each).
+3. Channels are selected **round-robin** for each escrow release.
+
+### Configuration
+
+```env
+# Add to backend/.env to persist channel accounts across restarts:
+STELLAR_CHANNEL_SECRET_KEY_1="S..."
+STELLAR_CHANNEL_SECRET_KEY_2="S..."
+STELLAR_CHANNEL_SECRET_KEY_3="S..."
+```
+
+### Admin Dashboard: Channel Monitor + Sandbox
+
+The **Admin Operations Desk** includes a dedicated **Stellar Channels** tab that:
+- Shows **live status** of all 3 channel accounts (public key, XLM balance, sequence number, health) — fetched directly from Stellar Horizon.
+- Includes a **Concurrency Sandbox** panel where an Admin can fire N parallel escrow releases simultaneously and observe that all succeed without `tx_bad_seq` errors.
+
+**API Endpoints:**
+```
+GET  /stellar/channels                       → Live channel pool status (Admin only)
+POST /stellar/sandbox/concurrent-release     → Stress-test N concurrent releases (Admin only)
+```
+
+---
+
 ## ⚙️ Tech Stack & Architecture
 
 The repository is organized as a clean monorepo containing two decoupled applications:
@@ -186,3 +257,10 @@ Log in using the seed accounts below to test out different workflows:
 1. Fund the escrow for a project. 
 2. As a Client, click **Raise Dispute**.
 3. Log in as **Admin** (`admin@afripay.com`). Go to the **Disputes Queue**, review the dispute, and click **Release to Freelancer** or **Refund to Client** to resolve the block.
+
+#### Scenario D: Stellar Channel Accounts Monitor & Sandbox
+1. Log in as **Admin** (`admin@afripay.com`).
+2. Go to the **Admin Desk** and click the **⚡ Stellar Channels** tab.
+3. Click **Refresh Status** to fetch live channel account pool status from Stellar Horizon — observe balances, sequence numbers, and health of all 3 channel accounts.
+4. In the **Concurrency Sandbox**, set the count to **3** and click **Run 3 Concurrent Releases**.
+5. Observe that all 3 releases succeed simultaneously with distinct transaction hashes — demonstrating that the channel account pool eliminates `tx_bad_seq` sequence number conflicts under concurrent load.
