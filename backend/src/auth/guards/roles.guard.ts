@@ -1,3 +1,6 @@
+/**
+ * @fileoverview RolesGuard matches request user roles against required route role permissions.
+ */
 import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Role } from '@prisma/client';
