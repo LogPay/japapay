@@ -1,5 +1,6 @@
 /**
- * @fileoverview AdminDashboard.tsx displays platform metrics, system logs, and manages the dispute resolution queue.
+ * @fileoverview AdminDashboard.tsx displays platform metrics, system logs, manages the dispute
+ * resolution queue, and provides the Stellar Channel Accounts monitor and sandbox stress-test panel.
  */
 import React, { useEffect, useState } from 'react';
 import { api } from '../utils/api';
@@ -18,13 +19,22 @@ import {
   Users,
   Activity,
   TrendingUp,
+  Zap,
+  Server,
 } from 'lucide-react';
 
 export const AdminDashboard: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'disputes' | 'users'>('disputes');
+  const [activeTab, setActiveTab] = useState<'disputes' | 'users' | 'stellar'>('disputes');
   const [usersList, setUsersList] = useState<any[]>([]);
+
+  // Stellar Channel Monitor state
+  const [channelData, setChannelData] = useState<any>(null);
+  const [channelLoading, setChannelLoading] = useState(false);
+  const [sandboxCount, setSandboxCount] = useState(3);
+  const [sandboxRunning, setSandboxRunning] = useState(false);
+  const [sandboxResults, setSandboxResults] = useState<any>(null);
 
   const loadData = async () => {
     try {
@@ -40,9 +50,40 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  const loadChannelStatus = async () => {
+    setChannelLoading(true);
+    try {
+      const res = await api.get('/stellar/channels');
+      setChannelData(res.data);
+    } catch (err) {
+      console.error('Failed to load channel status', err);
+    } finally {
+      setChannelLoading(false);
+    }
+  };
+
+  const runSandbox = async () => {
+    setSandboxRunning(true);
+    setSandboxResults(null);
+    try {
+      const res = await api.post('/stellar/sandbox/concurrent-release', { count: sandboxCount });
+      setSandboxResults(res.data);
+    } catch (err: any) {
+      setSandboxResults({ error: err.response?.data?.message || err.message });
+    } finally {
+      setSandboxRunning(false);
+    }
+  };
+
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'stellar' && !channelData) {
+      loadChannelStatus();
+    }
+  }, [activeTab]);
 
   const handleResolveDispute = async (invoiceId: string, action: 'release' | 'refund') => {
     if (!confirm(`Are you sure you want to resolve this dispute by choosing: ${action.toUpperCase()}?`)) return;
@@ -197,6 +238,15 @@ export const AdminDashboard: React.FC = () => {
           >
             Registered Users ({usersList.length})
           </button>
+          <button
+            onClick={() => setActiveTab('stellar')}
+            className={`py-3 text-xs font-bold border-b-2 px-1 transition-all cursor-pointer flex items-center space-x-1.5 ${
+              activeTab === 'stellar' ? 'border-purple-600 text-purple-600' : 'border-transparent text-slate-400 hover:text-slate-600'
+            }`}
+          >
+            <Zap className="h-3 w-3" />
+            <span>Stellar Channels</span>
+          </button>
         </div>
 
         {/* Tab 1: disputes */}
@@ -287,6 +337,156 @@ export const AdminDashboard: React.FC = () => {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* Tab 3: Stellar Channel Accounts Monitor */}
+        {activeTab === 'stellar' && (
+          <div className="p-6 space-y-6">
+            {/* Header */}
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
+                  <Server className="h-4 w-4 text-purple-600" />
+                  <span>Stellar Channel Account Pool</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Independent accounts used as transaction-level sources for concurrent escrow releases. Each holds a unique sequence number — eliminating <code className="bg-slate-100 px-1 rounded text-red-500">tx_bad_seq</code> failures under load.
+                </p>
+              </div>
+              <button
+                onClick={loadChannelStatus}
+                disabled={channelLoading}
+                className="text-xs bg-purple-600 text-white px-3 py-1.5 rounded-lg font-semibold hover:bg-purple-700 transition disabled:opacity-50 cursor-pointer"
+              >
+                {channelLoading ? 'Refreshing...' : 'Refresh Status'}
+              </button>
+            </div>
+
+            {/* Channel Pool Table */}
+            {channelLoading && !channelData ? (
+              <div className="text-center py-8 text-slate-400 text-xs">Loading channel account status from Stellar Horizon...</div>
+            ) : channelData ? (
+              <div className="overflow-x-auto border border-slate-100 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                      <th className="px-4 py-3">Slot</th>
+                      <th className="px-4 py-3">Public Key</th>
+                      <th className="px-4 py-3">XLM Balance</th>
+                      <th className="px-4 py-3">Sequence</th>
+                      <th className="px-4 py-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-50">
+                    {(channelData.channels || []).map((ch: any) => (
+                      <tr key={ch.slot} className="hover:bg-slate-50/50">
+                        <td className="px-4 py-3 font-bold text-slate-700">CH-{ch.slot}</td>
+                        <td className="px-4 py-3 font-mono text-slate-500 text-[10px]">
+                          {ch.publicKey.substring(0, 16)}...{ch.publicKey.slice(-6)}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-800">{ch.balance}</td>
+                        <td className="px-4 py-3 text-slate-500 font-mono text-[10px]">{ch.sequence}</td>
+                        <td className="px-4 py-3">
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                            ch.status === 'ACTIVE'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-red-100 text-red-600'
+                          }`}>
+                            {ch.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="px-4 py-2 bg-slate-50/50 border-t border-slate-100 text-[10px] text-slate-400">
+                  {channelData.description}
+                </div>
+              </div>
+            ) : (
+              <div className="text-center py-8 text-slate-400 text-xs">Click "Refresh Status" to load live channel data from Stellar Horizon.</div>
+            )}
+
+            {/* Sandbox Concurrent Release Tester */}
+            <div className="border border-dashed border-purple-200 rounded-xl p-5 bg-purple-50/30 space-y-4">
+              <div>
+                <h4 className="text-xs font-bold text-purple-800 flex items-center space-x-1.5">
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>Concurrency Sandbox</span>
+                </h4>
+                <p className="text-[10px] text-purple-600 mt-0.5">
+                  Fire N parallel escrow release transactions simultaneously. Each picks a different channel account via round-robin — no sequence conflicts.
+                </p>
+              </div>
+              <div className="flex items-center space-x-3">
+                <label className="text-xs text-slate-600 font-semibold">Concurrent Releases:</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={sandboxCount}
+                  onChange={(e) => setSandboxCount(Number(e.target.value))}
+                  className="w-16 border border-slate-200 rounded-lg px-2 py-1 text-xs text-center font-bold focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+                <button
+                  onClick={runSandbox}
+                  disabled={sandboxRunning}
+                  id="sandbox-run-btn"
+                  className="bg-purple-600 text-white text-xs font-bold px-4 py-1.5 rounded-lg hover:bg-purple-700 transition disabled:opacity-50 cursor-pointer"
+                >
+                  {sandboxRunning ? 'Running...' : `Run ${sandboxCount} Concurrent Releases`}
+                </button>
+              </div>
+
+              {sandboxResults && (
+                <div className="space-y-3">
+                  {sandboxResults.error ? (
+                    <div className="text-xs text-red-600 bg-red-50 border border-red-100 rounded-lg px-4 py-3">
+                      Error: {sandboxResults.error}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-4 py-2">
+                        ✓ {sandboxResults.summary}
+                      </div>
+                      <div className="overflow-x-auto border border-slate-100 rounded-lg">
+                        <table className="w-full text-left text-[10px]">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-100 text-[9px] font-bold text-slate-400 uppercase tracking-wider">
+                              <th className="px-3 py-2">Task</th>
+                              <th className="px-3 py-2">Invoice Ref</th>
+                              <th className="px-3 py-2">Tx Hash</th>
+                              <th className="px-3 py-2">Duration</th>
+                              <th className="px-3 py-2">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-50">
+                            {sandboxResults.results?.map((r: any) => (
+                              <tr key={r.task} className="hover:bg-slate-50/50">
+                                <td className="px-3 py-2 font-bold text-slate-700">#{r.task}</td>
+                                <td className="px-3 py-2 font-mono text-slate-400">{r.invoiceRef}</td>
+                                <td className="px-3 py-2 font-mono text-slate-400">
+                                  {r.hash ? `${r.hash.substring(0, 14)}...` : 'N/A'}
+                                </td>
+                                <td className="px-3 py-2 text-slate-600">{r.durationMs}ms</td>
+                                <td className="px-3 py-2">
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                    r.status === 'SUCCESS' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-600'
+                                  }`}>
+                                    {r.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
