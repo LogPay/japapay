@@ -1,3 +1,6 @@
+/**
+ * @fileoverview AppModule aggregates config environments, prisma hooks, controllers, and submodules.
+ */
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller';
