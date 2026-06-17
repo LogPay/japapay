@@ -183,7 +183,7 @@ export class StellarService implements OnModuleInit {
    * Used by the Admin Dashboard channel monitor.
    */
   async getChannelAccountsStatus(): Promise<{ slot: number; publicKey: string; balance: string; sequence: string; status: string }[]> {
-    const results = [];
+    const results: { slot: number; publicKey: string; balance: string; sequence: string; status: string }[] = [];
 
     for (let i = 0; i < this.channelKeypairs.length; i++) {
       const kp = this.channelKeypairs[i];
