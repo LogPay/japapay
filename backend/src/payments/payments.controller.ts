@@ -1,5 +1,7 @@
 /**
- * @fileoverview PaymentsController handles on-chain checking requests and disputes.
+ * @fileoverview PaymentsController handles on-chain payment verification, escrow lifecycle,
+ * and exposes Stellar-specific diagnostics (channel pool status) and sandbox testing endpoints
+ * for the Admin Dashboard.
  */
 import { Controller, Post, Body, Get, UseGuards, Request } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
@@ -62,5 +64,45 @@ export class PaymentsController {
   @ApiResponse({ status: 200, description: 'Returns Stellar public key.' })
   async getEscrowAddress() {
     return this.paymentsService.getEscrowAddress();
+  }
+
+  // ============================================================
+  // STELLAR DIAGNOSTICS — Admin only
+  // ============================================================
+
+  /**
+   * GET /stellar/channels
+   * Returns live status of all channel accounts in the pool:
+   * public keys, XLM balances, sequence numbers, and health status.
+   * This endpoint makes the Stellar Channel Accounts architecture observable.
+   */
+  @Get('stellar/channels')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: '[Admin] Get Stellar channel account pool status' })
+  @ApiResponse({
+    status: 200,
+    description: 'Array of channel account statuses from Horizon (live data).',
+  })
+  async getChannelStatus() {
+    return this.paymentsService.getChannelAccountsStatus();
+  }
+
+  /**
+   * POST /stellar/sandbox/concurrent-release
+   * Sandbox stress-test endpoint for Admin Dashboard.
+   * Fires N concurrent mock escrow releases simultaneously to demonstrate
+   * that the channel account pool handles parallel submissions without tx_bad_seq errors.
+   * Body: { count: number } — how many concurrent releases to simulate (default: 3, max: 10)
+   */
+  @Post('stellar/sandbox/concurrent-release')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: '[Admin] Stress-test concurrent channel account releases' })
+  @ApiResponse({
+    status: 200,
+    description: 'Results of N concurrent release attempts, each using a different channel account.',
+  })
+  async sandboxConcurrentRelease(@Body('count') count: number) {
+    const n = Math.min(Math.max(count || 3, 1), 10);
+    return this.paymentsService.runConcurrentReleaseSandbox(n);
   }
 }
