@@ -1,3 +1,6 @@
+/**
+ * @fileoverview JwtStrategy extracts JWT cookies or authorization headers and verifies user database profiles.
+ */
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
