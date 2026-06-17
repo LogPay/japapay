@@ -334,7 +334,16 @@ export class StellarService implements OnModuleInit {
   }
 
   /**
-   * Releases escrow funds from platform wallet to Freelancer wallet
+   * Releases escrow funds from platform wallet to Freelancer wallet using the
+   * Stellar Channel Accounts pattern for concurrent transaction throughput.
+   *
+   * Transaction architecture:
+   *   - Outer source: channel account (provides unique sequence number, pays fee)
+   *   - Payment operation source: escrow account (holds and sends the actual XLM)
+   *   - Signers: channel keypair + escrow keypair (both must sign)
+   *
+   * This dual-source structure means concurrent calls each grab a DIFFERENT channel
+   * account and therefore a DIFFERENT sequence number — eliminating tx_bad_seq errors.
    */
   async releaseEscrow(
     freelancerWallet: string,
@@ -347,33 +356,82 @@ export class StellarService implements OnModuleInit {
       return mockHash;
     }
 
+    // --- Channel Account Selection (Round-Robin) ---
+    const channelKeypair = this.getNextChannelKeypair();
+    const useChannelAccounts = channelKeypair !== null;
+
+    if (useChannelAccounts) {
+      this.logger.log(
+        `[CHANNEL ACCOUNTS] Using channel ${this.currentChannelIndex === 0 ? this.channelKeypairs.length : this.currentChannelIndex}` +
+        ` (${channelKeypair.publicKey().substring(0, 12)}...) as transaction source for concurrent escrow release.`,
+      );
+    } else {
+      this.logger.warn(`[FALLBACK] No channel accounts available. Falling back to single-source escrow transaction.`);
+    }
+
     try {
       this.logger.log(`Initiating on-chain escrow release: ${amount} XLM to ${freelancerWallet} for invoice ${invoiceNumber}`);
 
-      // 1. Load platform escrow account to get latest sequence number
-      const escrowSource = await this.server.loadAccount(this.escrowKeypair.publicKey());
+      let transaction: StellarSdk.Transaction;
 
-      // 2. Build payment transaction
-      const transaction = new StellarSdk.TransactionBuilder(escrowSource, {
-        fee: StellarSdk.BASE_FEE,
-        networkPassphrase: this.networkPassphrase,
-      })
-        .addOperation(
-          StellarSdk.Operation.payment({
-            destination: freelancerWallet,
-            asset: StellarSdk.Asset.native(),
-            amount: amount.toFixed(7), // Stellar requires string representation with up to 7 decimals
-          }),
-        )
-        .addMemo(StellarSdk.Memo.text(invoiceNumber))
-        // Timeout in 30 seconds
-        .setTimeout(30)
-        .build();
+      if (useChannelAccounts) {
+        // ==========================================================
+        // CHANNEL ACCOUNTS PATTERN
+        // ==========================================================
+        // Step 1: Load the CHANNEL account to obtain its sequence number.
+        // The channel is the transaction-level source — its sequence number advances,
+        // not the escrow account's. Multiple channels can submit in parallel.
+        const channelSource = await this.server.loadAccount(channelKeypair.publicKey());
 
-      // 3. Sign transaction
-      transaction.sign(this.escrowKeypair);
+        // Step 2: Build the transaction with the channel as outer source.
+        // The Payment operation explicitly overrides its source to the escrow account
+        // so the XLM is drawn from escrow, not from the channel account.
+        transaction = new StellarSdk.TransactionBuilder(channelSource, {
+          fee: StellarSdk.BASE_FEE,
+          networkPassphrase: this.networkPassphrase,
+        })
+          .addOperation(
+            StellarSdk.Operation.payment({
+              source: this.escrowKeypair.publicKey(), // escrow account provides the funds
+              destination: freelancerWallet,
+              asset: StellarSdk.Asset.native(),
+              amount: amount.toFixed(7),
+            }),
+          )
+          .addMemo(StellarSdk.Memo.text(invoiceNumber))
+          .setTimeout(30)
+          .build();
 
-      // 4. Submit to Stellar Horizon
+        // Step 3: Both the channel (sequence/fee) and the escrow (payment source) must sign.
+        transaction.sign(channelKeypair);
+        transaction.sign(this.escrowKeypair);
+
+        this.logger.log(`Transaction signed by channel (${channelKeypair.publicKey().substring(0, 12)}...) and escrow accounts.`);
+      } else {
+        // ==========================================================
+        // LEGACY FALLBACK (single source, no concurrency guarantees)
+        // ==========================================================
+        const escrowSource = await this.server.loadAccount(this.escrowKeypair.publicKey());
+
+        transaction = new StellarSdk.TransactionBuilder(escrowSource, {
+          fee: StellarSdk.BASE_FEE,
+          networkPassphrase: this.networkPassphrase,
+        })
+          .addOperation(
+            StellarSdk.Operation.payment({
+              destination: freelancerWallet,
+              asset: StellarSdk.Asset.native(),
+              amount: amount.toFixed(7),
+            }),
+          )
+          .addMemo(StellarSdk.Memo.text(invoiceNumber))
+          .setTimeout(30)
+          .build();
+
+        transaction.sign(this.escrowKeypair);
+      }
+
+      // Step 4: Submit to Stellar Horizon
       const response = await this.server.submitTransaction(transaction);
       this.logger.log(`Escrow released successfully on-chain! Tx Hash: ${response.hash}`);
       return response.hash;
@@ -388,6 +446,7 @@ export class StellarService implements OnModuleInit {
       throw new Error(`Escrow release transaction failed on Stellar blockchain: ${err.message}`);
     }
   }
+
 
   /**
    * Retrieves the sender's wallet address for a given escrow funding transaction by invoice number
